@@ -409,10 +409,10 @@
             </div>
             <div class="flex flex-wrap items-center justify-end gap-1.5">
                 <button id="btn-camera-view" class="px-2 py-1 rounded-lg bg-cyan-900/80 hover:bg-cyan-800 border border-cyan-400/70 text-[11px] font-black text-cyan-200 cursor-pointer">
-                    🎥 第一人稱 [C]
+                    🎥 第一人稱 [V]
                 </button>
                 <button id="btn-crouch" class="px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-[11px] font-bold text-stone-200 cursor-pointer">
-                    🧎 蹲伏 [X/Ctrl]
+                    🧎 蹲伏/滑鏟 [C/Ctrl]
                 </button>
                 <button id="btn-inspect" class="px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-[11px] font-bold text-amber-300 cursor-pointer">
                     ✨ 檢視 [F]
@@ -454,7 +454,7 @@
                         <div><span class="text-amber-400 font-black">WASD / Shift</span>：移動 / 衝刺 / 狙擊屏息</div>
                         <div><span class="text-amber-400 font-black">滑鼠移動</span>：精準瞄準</div>
                         <div><span class="text-amber-400 font-black">左鍵 / 右鍵</span>：射擊 / 開鏡(ADS)</div>
-                        <div><span class="text-cyan-300 font-black">[C] 切換視角</span>：第一人稱 / 第三人稱</div>
+                        <div><span class="text-cyan-300 font-black">[V] 切換視角</span>：第一人稱 / 第三人稱</div>
                         <div><span class="text-amber-400 font-black">[B] 軍火商店</span>：購買 RPG-7 / 機槍塔 / 夜視儀</div>
                         <div><span class="text-yellow-300 font-black">[6] 十字架 / [0] 變佛</span>：復活 / 神掌</div>
                     </div>
@@ -809,6 +809,11 @@
             maxArmor: 100,
             onGround: true,
             isCrouching: false,
+            isSliding: false,
+            slideTimer: 0,
+            slideCooldown: 0,
+            slideDir: new THREE.Vector3(),
+            lastMoveDir: new THREE.Vector3(0, 0, -1),
             isThirdPerson: false,
             tpProgress: 0,
             isADS: false,
@@ -1218,43 +1223,57 @@
                 topY: deckY
             });
 
+            // 二樓內側分段掩體護欄（保留中央射擊視野與防墜落）
             const innerRailX = deckX > 0 ? deckX - deckW / 2 + 0.16 : deckX + deckW / 2 - 0.16;
-            addSolidBox(innerRailX, deckY + 0.52, deckZ, 0.28, 1.04, deckD, railMat, true);
+            const segLen = (deckD - 2.2) / 2;
+            addSolidBox(innerRailX, deckY + 0.54, deckZ - (deckD / 2 - segLen / 2), 0.28, 1.08, segLen, railMat, true);
+            addSolidBox(innerRailX, deckY + 0.54, deckZ + (deckD / 2 - segLen / 2), 0.28, 1.08, segLen, railMat, true);
+            addSolidBox(innerRailX, deckY + 0.36, deckZ, 0.32, 0.72, 2.2, mat, true);
 
-            const stairLen = 7.6;
-            const stairW = Math.min(2.6, deckW - 0.4);
-            const stairStartZ = deckZ + stairDirZ * (deckD / 2);
-            const stairEndZ = stairStartZ + stairDirZ * stairLen;
-            const steps = 14;
-            for (let s = 0; s < steps; s++) {
-                const t = (s + 0.5) / steps;
-                const stepY = deckY * ((s + 1) / steps);
-                const stepZ = stairStartZ + (stairEndZ - stairStartZ) * t;
-                const stepMesh = new THREE.Mesh(
-                    new THREE.BoxGeometry(stairW, 0.22, (stairLen / steps) * 1.15),
-                    railMat
-                );
-                stepMesh.position.set(deckX, stepY - 0.11, stepZ);
-                stepMesh.castShadow = true;
-                stepMesh.receiveShadow = true;
-                scene.add(stepMesh);
-            }
-            const slopeAngle = Math.atan2(deckY, stairLen) * (stairDirZ > 0 ? 1 : -1);
-            const slopeHyp = Math.hypot(deckY, stairLen);
-            [-stairW / 2 + 0.08, stairW / 2 - 0.08].forEach(offsetX => {
-                const beam = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, slopeHyp), railMat);
-                beam.position.set(deckX + offsetX, deckY / 2 + 0.55, (stairStartZ + stairEndZ) / 2);
-                beam.rotation.x = slopeAngle;
-                scene.add(beam);
-            });
+            // 雙向南北對稱加寬加長鋼鐵階梯（兩端皆可上下樓）
+            const stairLen = 8.2;
+            const stairW = Math.min(3.0, deckW - 0.3);
+            const steps = 16;
+            const dirs = stairDirZ === 0 ? [1, -1] : [1, -1];
 
-            walkablePlatforms.push({
-                type: 'ramp',
-                minX: deckX - stairW / 2 - 0.15,
-                maxX: deckX + stairW / 2 + 0.15,
-                zTop: stairStartZ,
-                zBottom: stairEndZ,
-                topY: deckY
+            dirs.forEach(dirZ => {
+                const stairStartZ = deckZ + dirZ * (deckD / 2);
+                const stairEndZ = stairStartZ + dirZ * stairLen;
+                for (let s = 0; s < steps; s++) {
+                    const t = (s + 0.5) / steps;
+                    const stepY = deckY * ((s + 1) / steps);
+                    const stepZ = stairStartZ + (stairEndZ - stairStartZ) * t;
+                    const stepMesh = new THREE.Mesh(
+                        new THREE.BoxGeometry(stairW, 0.22, (stairLen / steps) * 1.18),
+                        railMat
+                    );
+                    stepMesh.position.set(deckX, stepY - 0.11, stepZ);
+                    stepMesh.castShadow = true;
+                    stepMesh.receiveShadow = true;
+                    scene.add(stepMesh);
+                }
+                const slopeAngle = Math.atan2(deckY, stairLen) * (dirZ > 0 ? 1 : -1);
+                const slopeHyp = Math.hypot(deckY, stairLen);
+                [-stairW / 2 + 0.08, stairW / 2 - 0.08].forEach(offsetX => {
+                    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.18, slopeHyp), railMat);
+                    beam.position.set(deckX + offsetX, deckY / 2 + 0.58, (stairStartZ + stairEndZ) / 2);
+                    beam.rotation.x = slopeAngle;
+                    scene.add(beam);
+
+                    const lowerBeam = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, slopeHyp), railMat);
+                    lowerBeam.position.set(deckX + offsetX, deckY / 2 - 0.05, (stairStartZ + stairEndZ) / 2);
+                    lowerBeam.rotation.x = slopeAngle;
+                    scene.add(lowerBeam);
+                });
+
+                walkablePlatforms.push({
+                    type: 'ramp',
+                    minX: deckX - stairW / 2 - 0.2,
+                    maxX: deckX + stairW / 2 + 0.2,
+                    zTop: stairStartZ,
+                    zBottom: stairEndZ,
+                    topY: deckY
+                });
             });
         }
 
@@ -1855,17 +1874,67 @@
             updateHUD();
         }
 
-        function toggleCrouch() {
-            player.isCrouching = !player.isCrouching;
+        function updateCrouchButtonUI() {
             const btn = document.getElementById('btn-crouch');
-            if (btn) btn.textContent = player.isCrouching ? '🧍 站起 [X/Ctrl]' : '🧎 蹲伏 [X/Ctrl]';
+            if (!btn) return;
+            if (player.isSliding) {
+                btn.textContent = '⚡ 滑鏟中 [C/Ctrl起身]';
+            } else if (player.isCrouching) {
+                btn.textContent = '🧍 站起 [C/Ctrl]';
+            } else {
+                btn.textContent = '🧎 蹲伏/滑鏟 [C/Ctrl]';
+            }
+        }
+
+        function startSlide(dirVec) {
+            player.isSliding = true;
+            player.slideTimer = 0.68;
+            player.slideCooldown = 0.45;
+            player.isCrouching = true;
+            player.slideDir.copy(dirVec).normalize();
+            audio.playNoiseBurst(0.28, 'bandpass', 950, 320, 0.22);
+            updateCrouchButtonUI();
+        }
+
+        function stopSlide(keepCrouching = false) {
+            player.isSliding = false;
+            player.slideTimer = 0;
+            player.isCrouching = keepCrouching;
+            updateCrouchButtonUI();
+        }
+
+        function toggleCrouchOrSlide() {
+            if (gameState !== 'PLAYING') return;
+            // 若正在滑鏟中，再按一次 C 或 Ctrl 立即中斷滑鏟並站起
+            if (player.isSliding) {
+                stopSlide(false);
+                return;
+            }
+            // 若在地面且正在移動，觸發戰術滑鏟
+            const isWalking = (
+                keys['KeyW'] || keys['ArrowUp'] ||
+                keys['KeyS'] || keys['ArrowDown'] ||
+                keys['KeyA'] || keys['ArrowLeft'] ||
+                keys['KeyD'] || keys['ArrowRight'] ||
+                Math.hypot(mobileInput.moveX, mobileInput.moveY) > 0.12
+            );
+            if (player.onGround && !player.isCrouching && isWalking && player.slideCooldown <= 0) {
+                startSlide(player.lastMoveDir);
+                return;
+            }
+            player.isCrouching = !player.isCrouching;
+            updateCrouchButtonUI();
+        }
+
+        function toggleCrouch() {
+            toggleCrouchOrSlide();
         }
 
         function toggleCameraPerspective() {
             player.isThirdPerson = !player.isThirdPerson;
             const btn = document.getElementById('btn-camera-view');
             if (btn) {
-                btn.textContent = player.isThirdPerson ? '🎥 第三人稱 [C]' : '🎥 第一人稱 [C]';
+                btn.textContent = player.isThirdPerson ? '🎥 第三人稱 [V]' : '🎥 第一人稱 [V]';
                 btn.className = player.isThirdPerson
                     ? 'px-2 py-1 rounded-lg bg-amber-600/80 hover:bg-amber-500 border border-amber-300 text-[11px] font-black text-white cursor-pointer'
                     : 'px-2 py-1 rounded-lg bg-cyan-900/80 hover:bg-cyan-800 border border-cyan-400/70 text-[11px] font-black text-cyan-200 cursor-pointer';
@@ -1873,7 +1942,7 @@
             audio.playAdsToggle(player.isThirdPerson);
             showStreakBanner(
                 player.isThirdPerson ? '🎥 已切換為第三人稱越肩視角' : '👁️ 已切換為第一人稱視角',
-                player.isThirdPerson ? '按 [C] 隨時切回第一人稱，右鍵可肩射瞄準' : '按 [C] 隨時切換第三人稱觀察全身戰術動作'
+                player.isThirdPerson ? '按 [V] 隨時切回第一人稱，右鍵可肩射瞄準' : '按 [V] 隨時切換第三人稱觀察全身戰術動作'
             );
         }
 
@@ -1901,14 +1970,30 @@
             else if (e.code === 'KeyT') deployAutoTurret();
             else if (e.code === 'KeyN') toggleNightVision();
             else if (e.code === 'KeyF') toggleWeaponInspect();
-            else if (e.code === 'KeyC') toggleCameraPerspective();
+            else if (e.code === 'KeyV') toggleCameraPerspective();
             else if (e.code === 'KeyB') toggleShopModal();
-            else if (e.code === 'KeyX' || e.code === 'ControlLeft' || e.code === 'ControlRight') toggleCrouch();
+            else if (e.code === 'KeyC' || e.code === 'KeyX' || e.code === 'ControlLeft' || e.code === 'ControlRight') {
+                e.preventDefault();
+                toggleCrouchOrSlide();
+            }
             else if (e.code === 'KeyQ') setADSState(!player.isADS);
             else if (e.code === 'Space' && player.onGround && gameState === 'PLAYING') {
-                if (player.isCrouching) toggleCrouch();
-                player.vel.y = 6.4;
-                player.onGround = false;
+                if (player.isSliding) {
+                    // 滑鏟中按空白鍵：滑鏟跳（保留前衝動量並高跳起身）
+                    player.vel.x = player.slideDir.x * 5.2;
+                    player.vel.z = player.slideDir.z * 5.2;
+                    stopSlide(false);
+                    player.vel.y = 7.1;
+                    player.onGround = false;
+                    audio.playAdsToggle(true);
+                } else {
+                    if (player.isCrouching) {
+                        player.isCrouching = false;
+                        updateCrouchButtonUI();
+                    }
+                    player.vel.y = 6.4;
+                    player.onGround = false;
+                }
             }
         });
 
@@ -4455,6 +4540,10 @@
             player.armor = player.maxArmor;
             player.vel.set(0, 0, 0);
             player.isCrouching = false;
+            player.isSliding = false;
+            player.slideTimer = 0;
+            player.slideCooldown = 0;
+            updateCrouchButtonUI();
             player.isADS = false;
             player.adsProgress = 0;
             player.isReloading = false;
@@ -4599,14 +4688,46 @@
                 if (Math.abs(mobileInput.moveY) > 0.12) moveDir.addScaledVector(forward, -mobileInput.moveY);
                 if (Math.abs(mobileInput.moveX) > 0.12) moveDir.addScaledVector(right, mobileInput.moveX);
 
-                const isMoving = moveDir.lengthSq() > 0.001;
-                if (isMoving) moveDir.normalize();
-                const isHoldingBreath = player.isADS && curWpn.type === 'sniper' && (keys['ShiftLeft'] || keys['ShiftRight']);
-                const moveSpeed = player.isCrouching ? 3.5 : (player.isADS ? 4.2 : ((keys['ShiftLeft'] || keys['ShiftRight']) ? 8.8 : 6.2));
-                player.pos.x += moveDir.x * moveSpeed * dt;
-                player.pos.z += moveDir.z * moveSpeed * dt;
+                if (player.slideCooldown > 0) player.slideCooldown = Math.max(0, player.slideCooldown - dt);
 
-                const eyeHeight = player.isCrouching ? 1.12 : 1.72;
+                const isMoving = moveDir.lengthSq() > 0.001;
+                if (isMoving) {
+                    moveDir.normalize();
+                    player.lastMoveDir.copy(moveDir);
+                } else {
+                    player.lastMoveDir.copy(forward);
+                }
+
+                const isHoldingBreath = player.isADS && curWpn.type === 'sniper' && (keys['ShiftLeft'] || keys['ShiftRight']);
+
+                if (player.isSliding) {
+                    player.slideTimer -= dt;
+                    // 滑鏟速度由快到慢衰減（12.4 -> 6.5 m/s）
+                    const slideRatio = Math.max(0, player.slideTimer / 0.68);
+                    const slideSpeed = 6.5 + 5.9 * slideRatio;
+                    player.pos.x += player.slideDir.x * slideSpeed * dt;
+                    player.pos.z += player.slideDir.z * slideSpeed * dt;
+                    if (player.slideTimer <= 0 || !player.onGround) {
+                        stopSlide(false);
+                    }
+                } else {
+                    const moveSpeed = player.isCrouching ? 3.5 : (player.isADS ? 4.2 : ((keys['ShiftLeft'] || keys['ShiftRight']) ? 8.8 : 6.2));
+                    player.pos.x += moveDir.x * moveSpeed * dt;
+                    player.pos.z += moveDir.z * moveSpeed * dt;
+                }
+
+                // 空中保留滑鏟跳慣性水平速度
+                if (!player.onGround && (Math.abs(player.vel.x) > 0.01 || Math.abs(player.vel.z) > 0.01)) {
+                    player.pos.x += player.vel.x * dt;
+                    player.pos.z += player.vel.z * dt;
+                    player.vel.x *= Math.max(0, 1 - dt * 1.6);
+                    player.vel.z *= Math.max(0, 1 - dt * 1.6);
+                } else if (player.onGround) {
+                    player.vel.x = 0;
+                    player.vel.z = 0;
+                }
+
+                const eyeHeight = player.isSliding ? 0.86 : (player.isCrouching ? 1.12 : 1.72);
                 const currentFeetY = Math.max(0, player.pos.y - eyeHeight);
                 const groundH = getGroundHeightAt(player.pos.x, player.pos.z, currentFeetY);
                 const targetEyeY = groundH + eyeHeight;
@@ -4782,6 +4903,8 @@
 
                 camera.rotation.y = player.yaw + player.recoilYawKick;
                 camera.rotation.x = Math.max(-1.25, Math.min(1.25, player.pitch + player.recoilKick + (isHoldingBreath ? 0 : swayY * 0.45)));
+                const targetSlideRoll = player.isSliding ? -0.075 : 0;
+                camera.rotation.z += (targetSlideRoll - camera.rotation.z) * Math.min(1, dt * 14);
 
                 const fpCamPos = new THREE.Vector3(player.pos.x, player.pos.y + bobY * 0.5, player.pos.z);
                 if (player.tpProgress > 0.001) {
