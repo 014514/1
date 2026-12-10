@@ -913,8 +913,11 @@
         let sandstormActive = false;
         let sandstormTimer = 32;
         let sandstormDuration = 0;
-        let accumulatedRecoilPitch = 0;
-        let accumulatedRecoilYaw = 0;
+        let recoilTargetPitch = 0;
+        let recoilCurrentPitch = 0;
+        let recoilTargetYaw = 0;
+        let recoilCurrentYaw = 0;
+        let timeSinceLastShot = 99;
 
         const player = {
             pos: new THREE.Vector3(0, 1.72, 24.0),
@@ -1972,6 +1975,11 @@
             }
             player.currentWeaponIdx = idx;
             player.isReloading = false;
+            recoilTargetPitch = 0;
+            recoilCurrentPitch = 0;
+            recoilTargetYaw = 0;
+            recoilCurrentYaw = 0;
+            timeSinceLastShot = 99;
             player.isADS = false;
             player.adsProgress = 0;
             player.isInspecting = false;
@@ -2185,15 +2193,25 @@
             const curWpn = WEAPONS[player.currentWeaponIdx];
             const sens = player.isADS ? (curWpn.type === 'sniper' ? 0.00072 : 0.0013) : 0.0024;
             if (document.pointerLockElement === canvas) {
+                const dy = e.movementY * sens;
                 player.yaw -= e.movementX * sens;
-                player.pitch = Math.max(-1.25, Math.min(1.25, player.pitch - e.movementY * sens));
+                player.pitch = Math.max(-1.25, Math.min(1.25, player.pitch - dy));
+                if (dy > 0 && recoilTargetPitch > 0) {
+                    recoilTargetPitch = Math.max(0, recoilTargetPitch - dy);
+                    recoilCurrentPitch = Math.min(recoilCurrentPitch, recoilTargetPitch);
+                }
             } else if (isDraggingLook) {
                 const dx = e.clientX - lastMouseX;
                 const dy = e.clientY - lastMouseY;
                 lastMouseX = e.clientX;
                 lastMouseY = e.clientY;
+                const pitchDelta = dy * sens * 1.4;
                 player.yaw -= dx * sens * 1.4;
-                player.pitch = Math.max(-1.25, Math.min(1.25, player.pitch - dy * sens * 1.4));
+                player.pitch = Math.max(-1.25, Math.min(1.25, player.pitch - pitchDelta));
+                if (pitchDelta > 0 && recoilTargetPitch > 0) {
+                    recoilTargetPitch = Math.max(0, recoilTargetPitch - pitchDelta);
+                    recoilCurrentPitch = Math.min(recoilCurrentPitch, recoilTargetPitch);
+                }
             }
         });
 
@@ -2294,8 +2312,13 @@
                             const dy = t.clientY - mobileInput.lastLookY;
                             mobileInput.lastLookX = t.clientX;
                             mobileInput.lastLookY = t.clientY;
+                            const pitchDelta = dy * sens;
                             player.yaw -= dx * sens;
-                            player.pitch = Math.max(-1.25, Math.min(1.25, player.pitch - dy * sens));
+                            player.pitch = Math.max(-1.25, Math.min(1.25, player.pitch - pitchDelta));
+                            if (pitchDelta > 0 && recoilTargetPitch > 0) {
+                                recoilTargetPitch = Math.max(0, recoilTargetPitch - pitchDelta);
+                                recoilCurrentPitch = Math.min(recoilCurrentPitch, recoilTargetPitch);
+                            }
                         }
                     }
                 }, { passive: false });
@@ -3767,12 +3790,12 @@
             wpn.mag--;
             player.fireCooldown = (wpn.type === 'rifle' && fireMode === 'SEMI') ? 0.14 : wpn.fireRate;
             const recoilScale = (hasSuppressor && wpn.id === 'M4A1' ? 0.70 : 1.0) * (player.isADS ? 0.68 : 1.0) * (player.isCrouching ? 0.78 : 1.0) * (fireMode === 'SEMI' ? 0.65 : 1.0);
-            const kickPitch = (wpn.type === 'sniper' ? 0.095 : (wpn.type === 'shotgun' ? 0.068 : 0.026)) * recoilScale;
-            const kickYaw = (Math.random() - 0.5) * 0.016 * recoilScale;
-            player.recoilKick = kickPitch;
-            player.recoilYawKick = kickYaw;
-            accumulatedRecoilPitch = Math.min(0.32, accumulatedRecoilPitch + kickPitch * 0.75);
-            accumulatedRecoilYaw = Math.max(-0.18, Math.min(0.18, accumulatedRecoilYaw + kickYaw * 1.1));
+            const baseKick = wpn.id === 'M249' ? 0.017 : (wpn.type === 'sniper' ? 0.11 : (wpn.type === 'shotgun' ? 0.085 : 0.028));
+            const kickPitch = baseKick * recoilScale;
+            const kickYaw = (Math.random() - 0.5) * (wpn.id === 'M249' ? 0.024 : 0.016) * recoilScale;
+            recoilTargetPitch = Math.min(0.34, recoilTargetPitch + kickPitch);
+            recoilTargetYaw = Math.max(-0.16, Math.min(0.16, recoilTargetYaw + kickYaw));
+            timeSinceLastShot = 0;
             player.weaponRecoilZ = wpn.type === 'sniper' ? 0.082 : (wpn.type === 'shotgun' ? 0.072 : 0.038);
             player.muzzleFlashTimer = (hasSuppressor && wpn.id === 'M4A1') ? 0.012 : 0.045;
             player.isInspecting = false;
@@ -3897,7 +3920,8 @@
         function fireBuddhaGoldenPalm() {
             if (player.fireCooldown > 0) return;
             player.fireCooldown = 0.16;
-            player.recoilKick = 0.04;
+            recoilTargetPitch = Math.min(0.28, recoilTargetPitch + 0.035);
+            timeSinceLastShot = 0;
             audio.playBuddhaPalmBlast();
 
             const origin = camera.position.clone().add(new THREE.Vector3(0, -0.08, 0));
@@ -4002,7 +4026,9 @@
         function fireRPGRocket(wpn) {
             wpn.mag--;
             player.fireCooldown = wpn.fireRate;
-            player.recoilKick = 0.085;
+            recoilTargetPitch = Math.min(0.36, recoilTargetPitch + 0.12);
+            recoilTargetYaw = Math.max(-0.16, Math.min(0.16, recoilTargetYaw + (Math.random() - 0.5) * 0.03));
+            timeSinceLastShot = 0;
             player.weaponRecoilZ = 0.095;
             player.muzzleFlashTimer = 0.08;
             if (weaponAnimParts.rpgWarhead) weaponAnimParts.rpgWarhead.visible = false;
@@ -4843,19 +4869,23 @@
                     weaponMeshes[3].visible = (player.currentWeaponIdx === 3 && !isSniperScoped && !player.isThirdPerson);
                 }
 
-                player.pitch += player.recoilKick;
-                player.yaw += player.recoilYawKick;
-                player.recoilKick *= Math.pow(0.001, dt);
-                player.recoilYawKick *= Math.pow(0.001, dt);
-                if (!isMouseDown && accumulatedRecoilPitch > 0) {
-                    const recoverP = Math.min(accumulatedRecoilPitch, dt * 0.28);
-                    player.pitch -= recoverP;
-                    accumulatedRecoilPitch -= recoverP;
-                }
-                if (!isMouseDown && Math.abs(accumulatedRecoilYaw) > 0) {
-                    const recoverY = Math.sign(accumulatedRecoilYaw) * Math.min(Math.abs(accumulatedRecoilYaw), dt * 0.22);
-                    player.yaw -= recoverY;
-                    accumulatedRecoilYaw -= recoverY;
+                timeSinceLastShot += dt;
+                const recoilLerp = Math.min(1, dt * 26);
+                const nextRecoilPitch = recoilCurrentPitch + (recoilTargetPitch - recoilCurrentPitch) * recoilLerp;
+                const nextRecoilYaw = recoilCurrentYaw + (recoilTargetYaw - recoilCurrentYaw) * recoilLerp;
+                player.pitch += (nextRecoilPitch - recoilCurrentPitch);
+                player.yaw += (nextRecoilYaw - recoilCurrentYaw);
+                recoilCurrentPitch = nextRecoilPitch;
+                recoilCurrentYaw = nextRecoilYaw;
+
+                if (timeSinceLastShot > 0.11) {
+                    if (recoilTargetPitch > 0) {
+                        recoilTargetPitch = Math.max(0, recoilTargetPitch - dt * 0.42);
+                    }
+                    if (Math.abs(recoilTargetYaw) > 0) {
+                        const recoverY = Math.sign(recoilTargetYaw) * Math.min(Math.abs(recoilTargetYaw), dt * 0.34);
+                        recoilTargetYaw -= recoverY;
+                    }
                 }
                 player.pitch = Math.max(-1.25, Math.min(1.25, player.pitch));
 
@@ -4976,7 +5006,7 @@
                     targetWpnZ + player.weaponRecoilZ + knifeOffsetZ
                 );
                 weaponHolder.rotation.set(
-                    player.recoilKick * 2.2 + knifeRotX - reloadTilt * 0.35,
+                    recoilCurrentPitch * 0.85 + knifeRotX - reloadTilt * 0.35,
                     inspectRotY + knifeRotY,
                     reloadTilt + inspectRotZ + knifeRotZ + cantRoll
                 );
